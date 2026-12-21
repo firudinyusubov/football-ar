@@ -105,9 +105,10 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 </div>
 </div>
 
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <script type="module">
 import * as THREE from 'three';
+import { loadKeeper } from './keeper.js';
 {
 const $ = id => document.getElementById(id);
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
@@ -116,7 +117,7 @@ const gauss = () => { let u=0,v=0; while(!u)u=Math.random(); while(!v)v=Math.ran
 const approach = (cur, tgt, maxStep) => cur + clamp(tgt-cur, -maxStep, maxStep);
 
 // ---------- game constants (goal-local units; group scale maps to metres) ----------
-const W=2, H=1, DEPTH=0.6, HB=0.8, PR=0.045, R=0.11, BALL_Z=3.0, G=9.8, KZ=0.12, HIP=0.38, REACH=0.62;
+const W=2, H=1, DEPTH=0.6, HB=0.8, PR=0.045, R=0.11, BALL_Z=3.0, KH=0.8, G=9.8, KZ=0.12, HIP=0.38, REACH=0.62;
 const DIFF = {
   easy:   {delay:.34, speed:1.3, turn:4.5, read:.30, noise:.24, cat:.30, adapt:.25, name:'Easy'},
   normal: {delay:.24, speed:1.9, turn:6, read:.50, noise:.15, cat:.45, adapt:.50, name:'Normal'},
@@ -279,20 +280,30 @@ function makeKeeper(){
   root.position.set(0,0,KZ);
   return {root, hip, arms, mk};
 }
-const K = makeKeeper(); goal.add(K.root);
+let K = makeKeeper(); goal.add(K.root); let BZ = BALL_Z;
 const kp = {x:0,y:0,th:0,aL:-.55,aR:.55, state:'idle', tx:0, ty:.5, t:0, wave:0, nextWave:3};
+let keeperDt=0;
 function applyKeeper(){
   K.root.position.set(kp.x, Math.max(0,kp.y), KZ);
-  K.hip.position.y = HIP + Math.min(0,kp.y);
   K.hip.rotation.z = kp.th;
-  K.arms.L.rotation.z = kp.aL; K.arms.R.rotation.z = kp.aR;
+  if(K.model){
+    const up=clamp((-kp.aL-.55)/2.35,0,1);
+    const lift=K.pose(up, keeperDt, null, kp.th);
+    K.hip.position.y = K.hipY + Math.min(0,kp.y) + lift;
+    K.finish(ball.p);
+  } else {
+    K.hip.position.y = HIP + Math.min(0,kp.y);
+    K.arms.L.rotation.z = kp.aL; K.arms.R.rotation.z = kp.aR;
+  }
 }
+loadKeeper('keeper', KH).then(k=>{ goal.remove(K.root); K=k; goal.add(K.root); markerNames=Object.keys(K.mk); applyKeeper(); })
+  .catch(e=>console.warn('keeper model failed, using simple keeper', e));
 function keeperDesired(tx,ty){
   const dy0 = ty-HIP;
   let rootX=0, rootY=0, th=0;
   if(Math.abs(tx)<.35 && dy0>REACH*.8){ rootY=Math.min(.32, dy0-REACH*.8); rootX=tx*.6; th=-tx*.6; }
   else{
-    if(dy0<.08) rootY=Math.max(-.26, dy0-.04);
+    if(dy0<.08) rootY=Math.max(-.14, dy0-.04);
     const dy=ty-(HIP+rootY), hReach=Math.sqrt(Math.max(0,REACH*REACH-dy*dy))*.95;
     rootX = Math.abs(tx)>hReach ? tx-Math.sign(tx)*hReach : tx*.3;
     rootX = clamp(rootX,-.6,.6);
@@ -301,7 +312,7 @@ function keeperDesired(tx,ty){
   return {rootX, rootY, th};
 }
 function updateKeeper(dt, now){
-  const d=DIFF[S.diff];
+  const d=DIFF[S.diff]; keeperDt=dt;
   if(kp.state==='idle'){
     kp.x=approach(kp.x, .07*Math.sin(now*1.7), dt*1.2);
     kp.th=approach(kp.th,0,dt*4); kp.y=approach(kp.y, 0, dt*2);
@@ -327,7 +338,7 @@ function updateKeeper(dt, now){
   }
   applyKeeper();
 }
-const markerNames = Object.keys(K.mk), _v=new THREE.Vector3(), _inv=new THREE.Matrix4();
+let markerNames = Object.keys(K.mk); const _v=new THREE.Vector3(), _inv=new THREE.Matrix4();
 function keeperSpheres(){
   goal.updateMatrixWorld(true); _inv.copy(goal.matrixWorld).invert();
   return markerNames.map(n=>{const o=K.mk[n]; const p=o.getWorldPosition(new THREE.Vector3()).applyMatrix4(_inv); return {n,p,r:o.userData.r};});
@@ -471,8 +482,17 @@ function startGame(){
   S.shots=[[],[]]; S.shooter=0; S.goals=0; S.taken=0; S.history=[];
   show('hud',true); updateHUD(); resetShot(); snd.whistle();
 }
+function placeBall(){
+  BZ=BALL_Z;
+  if(renderer.xr.isPresenting){ // keep the ball about 1.3 m in front of the player so it stays on screen
+    goal.updateMatrixWorld(true);
+    const c=new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+    const cl=goal.worldToLocal(c);
+    BZ=clamp(cl.z-1.3/S.scale, 1.4, 3.2);
+  }
+}
 function resetShot(silent){
-  ball.p.set(0,R,BALL_Z); ball.v.set(0,0,0); ball.ax=0; ball.active=false;
+  placeBall(); ball.p.set(0,R,BZ); ball.v.set(0,0,0); ball.ax=0; ball.active=false;
   ballMesh.position.copy(ball.p); ballMesh.quaternion.identity();
   Object.assign(kp,{state:'idle',t:0,wave:0,nextWave:2.5+Math.random()*2}); shot=null; replay=null; show('replayTag',false);
   if(silent) return;
@@ -503,25 +523,6 @@ const endSwipe=()=>{ if(!sw) return; const s=sw; sw=null; if(s.drag) return;
   if(!kick(s)) hint('Swipe upward, toward the goal'); };
 overlay.addEventListener('pointerup',endSwipe); overlay.addEventListener('pointercancel',()=>{sw=null;});
 
-function camState(){
-  const cam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
-  cam.updateMatrixWorld?.();
-  const mw=cam.matrixWorld.clone(), proj=cam.projectionMatrix.clone();
-  return {mw, view:mw.clone().invert(), proj, projInv:proj.clone().invert()};
-}
-function toScreen(local, cs){
-  const p=local.clone().applyMatrix4(goal.matrixWorld).applyMatrix4(cs.view).applyMatrix4(cs.proj);
-  return {x:(p.x+1)/2*innerWidth, y:(1-p.y)/2*innerHeight};
-}
-function aimAt(sx,sy,cs){
-  const ndc=new THREE.Vector3(sx/innerWidth*2-1, -(sy/innerHeight)*2+1, .5);
-  const o=new THREE.Vector3().setFromMatrixPosition(cs.mw);
-  const p=ndc.applyMatrix4(cs.projInv).applyMatrix4(cs.mw);
-  goal.updateMatrixWorld(true); _inv.copy(goal.matrixWorld).invert();
-  const ol=o.clone().applyMatrix4(_inv), pl=p.applyMatrix4(_inv), d=pl.sub(ol);
-  if(d.z>=-1e-4) return null; const t=-ol.z/d.z; if(t<0) return null;
-  return {x:ol.x+d.x*t, y:ol.y+d.y*t};
-}
 function kick(s){
   const pts=s.pts; if(pts.length<2) return false;
   const a=pts[0], b=pts[pts.length-1], h=innerHeight;
@@ -533,20 +534,17 @@ function kick(s){
   for(const p of pts){ const d=((p.x-a.x)*cy-(p.y-a.y)*cx)/cl; if(Math.abs(d)>Math.abs(dev))dev=d; }
   let curve=clamp((dev/cl)/.22,-1,1); if(Math.abs(curve)<.15) curve=0;
   const power=clamp((len/dur-.7)/3.6,0,1);
-  // aim: extend the swipe from the ball's screen position toward the goal
-  const cs=camState(); goal.updateMatrixWorld(true);
-  const bs=toScreen(ball.p,cs), gs=toScreen(new THREE.Vector3(0,H*.5,0),cs);
-  const span=bs.y-gs.y; let target=null;
-  if(span>20){ const k=span/(.26*h); target=aimAt(bs.x+(b.x-a.x)*k, bs.y+(b.y-a.y)*k, cs); }
-  if(!target) target={x:clamp(dx/len*2.2,-2,2), y:clamp(len*2,.2,1.4)};
+  // aim: swipe direction picks the side, swipe length picks the height
+  const sxn=(b.x-a.x)/h, syn=-(b.y-a.y)/h;
+  const target={x:clamp(sxn/Math.max(.08,syn)*1.35,-1.9,1.9), y:R+Math.max(0,syn-.1)/.3*.85};
   let tx=target.x+gauss()*.04*(.5+power), ty=target.y+gauss()*.03*(.5+power);
   if(power>.85){ const e=(power-.85)/.15; ty+=e*Math.random()*.6; tx+=e*(Math.random()-.5)*.5; }
   ty=Math.max(R,ty);
-  const vz=5+power*9, T=BALL_Z/vz, ax=curve*7;
+  const vz=(5+power*9)*BZ/BALL_Z, T=BZ/vz, ax=curve*7;
   ball.v.set(tx/T-.5*ax*T, (ty-R+.5*G*T*T)/T, -vz); ball.ax=ax; ball.active=true;
   snd.kick(power); buzz(25);
   // keeper read
-  const d=DIFF[S.diff], tk=(BALL_Z-KZ)/vz;
+  const d=DIFF[S.diff], tk=(BZ-KZ)/vz;
   const xs=ball.v.x*tk, xt=xs+.5*ax*tk*tk; let yt=R+ball.v.y*tk-.5*G*tk*tk; if(yt<R)yt=R+.05;
   let ex=lerp(xs,xt,d.read)+gauss()*d.noise, ey=yt+gauss()*d.noise*.7;
   const side=tx>.3?1:tx<-.3?-1:0, hist=S.history; let committed=false;
